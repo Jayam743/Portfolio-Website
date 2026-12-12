@@ -1,6 +1,8 @@
-// Project content — real work, per docs/CONTENT.md "PROJECTS" section.
-// Order matches the carousel order requested: Smart Degree, Luxeciaga.com,
-// PyPhone, Snake.
+// Project content — manual entries (projects.manual.ts) plus entries synced
+// from GitHub (projects.generated.json, written by scripts/sync-projects.mjs).
+
+import generated from "./projects.generated.json";
+import { manualProjects } from "./projects.manual";
 
 export type Project = {
   id: string;
@@ -13,49 +15,50 @@ export type Project = {
   image: { src: string; width: number; height: number };
 };
 
-export const projects: Project[] = [
-  {
-    id: "smart-degree",
-    name: "Smart Degree",
-    blurb:
-      "Built with two friends — extracts real transcript data from unstructured PDFs and normalizes 2,000+ university courses into Postgres/JSONB, computing GPA trends and degree-completion in real time.",
-    stack: ["Python", "PostgreSQL", "Supabase", "JSONB", "Vercel"],
-    href: "https://smart-degree-pathway.vercel.app",
-    hrefLabel: "View live",
-    repo: null,
-    image: { src: "/images/SMART_UML.png", width: 1273, height: 1270 },
-  },
-  {
-    id: "luxeciaga",
-    name: "Luxeciaga.com",
-    blurb:
-      "Live client site for a design-build/real-estate studio — responsive, mobile-first, SEO- and analytics-tracked, shipped and running in production.",
-    stack: ["HTML", "CSS", "JavaScript", "SEO"],
-    href: "https://luxeciaga.com/",
-    hrefLabel: "View live",
-    repo: null,
-    image: { src: "/images/Luxeciaga.png", width: 2534, height: 1277 },
-  },
-  {
-    id: "pyphone",
-    name: "PyPhone",
-    blurb:
-      "Six working apps — camera, Snake, Pong, gallery, browser, a bubble-sort visualizer — behind one shell UI, built with a small team.",
-    stack: ["Python", "CustomTkinter", "OpenCV", "Pygame"],
-    href: "https://youtu.be/w59tqD9euUc?si=cPcVZcf_Te2i2tg7",
-    hrefLabel: "Watch demo",
-    repo: "https://github.com/Jayam743/SoarCS",
-    image: { src: "/images/Pyphone.png", width: 300, height: 512 },
-  },
-  {
-    id: "snake",
-    name: "Snake",
-    blurb:
-      "Game loop, collision, and state — built from scratch in Pygame before any framework did it for me. The foundations piece.",
-    stack: ["Python", "Pygame"],
-    href: null,
-    hrefLabel: "View live",
-    repo: "https://github.com/Jayam743/Simple-Python-Projects",
-    image: { src: "/images/Snake.png", width: 598, height: 429 },
-  },
-];
+type GeneratedProject = Omit<Project, "image"> & {
+  image: Project["image"] | null;
+  order?: number;
+};
+
+const FALLBACK_IMAGE: Project["image"] = {
+  src: "/images/Portfolio.png",
+  width: 2830,
+  height: 1475,
+};
+
+function merge(): Project[] {
+  const synced = generated as GeneratedProject[];
+  const strip = (g: GeneratedProject): Project => ({
+    id: g.id,
+    name: g.name,
+    blurb: g.blurb,
+    stack: g.stack,
+    href: g.href,
+    hrefLabel: g.hrefLabel,
+    repo: g.repo,
+    image: g.image ?? FALLBACK_IMAGE,
+  });
+  const byId = new Map(synced.map((g) => [g.id, g]));
+
+  const manualIds = new Set(manualProjects.map((m) => m.id));
+  // A synced entry replacing a manual one keeps the manual position unless it sets `order`.
+  const list: Project[] = [];
+  const toInsert: GeneratedProject[] = [];
+  for (const m of manualProjects) {
+    const g = byId.get(m.id);
+    if (!g) list.push(m);
+    else if (g.order === undefined) list.push(strip(g));
+    else toInsert.push(g);
+  }
+  for (const g of synced) {
+    if (manualIds.has(g.id)) continue;
+    if (g.order === undefined) list.push(strip(g));
+    else toInsert.push(g);
+  }
+  // Ordered entries are inserted at their 0-based index, lowest order first.
+  toInsert.sort((a, b) => a.order! - b.order!);
+  for (const g of toInsert) list.splice(Math.min(g.order!, list.length), 0, strip(g));
+  return list;
+}
+
+export const projects: Project[] = merge();
