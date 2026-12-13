@@ -4,18 +4,21 @@
 // Env: GITHUB_REPOSITORY_OWNER (default owner), GITHUB_TOKEN (optional, raises rate limits).
 // Finds public repos with topic "portfolio", validates portfolio.json
 // (mirrors schemas/portfolio.schema.json), downloads images, writes
-// src/lib/projects.generated.json. Exits non-zero only if opted-in repos exist but none are valid.
+// src/lib/projects.generated.json. Exits non-zero only if opted-in repos exist but none are valid, or the search looks wrong
+// (error, incomplete, or empty while previous output has projects). Partial failures warn and exit 0.
 
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isStr } from "./helpers.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_JSON = path.join(ROOT, "src/lib/projects.generated.json");
 const IMG_DIR = path.join(ROOT, "public/images/projects");
 const API = "https://api.github.com";
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const IMAGE_RE = /\.(png|jpe?g|webp|gif|avif)$/i;
+// Lowercase only, matching schemas/portfolio.schema.json.
+const IMAGE_RE = /\.(png|jpe?g|webp|gif|avif)$/;
 // Magic-byte check so the extension can't lie about the content (no SVG: it can carry script).
 const MAGIC = {
   ".png": (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
@@ -57,13 +60,13 @@ async function findRepos() {
     const q = encodeURIComponent(`user:${owner} topic:portfolio is:public`);
     const res = await gh(`${API}/search/repositories?q=${q}&per_page=100&page=${page}`);
     const data = await res.json();
+    if (data.incomplete_results) throw new Error("GitHub search returned incomplete_results");
     repos.push(...data.items);
     if (data.items.length < 100) break;
   }
   return repos.sort((a, b) => byCodeUnit(a.name, b.name));
 }
 
-const isStr = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max;
 const isDim = (v) => Number.isInteger(v) && v > 0;
 
 // Returns a list of "field: problem" strings; empty means valid.
@@ -107,7 +110,14 @@ function validate(d) {
 
 async function processRepo(repo) {
   const base = `${API}/repos/${repo.full_name}/contents`;
-  const ref = `?ref=${encodeURIComponent(repo.default_branch)}`;
+  // Resolve the commit once so metadata and image come from the same snapshot.
+  let sha;
+  try {
+    sha = (await (await gh(`${API}/repos/${repo.full_name}/commits/${encodeURIComponent(repo.default_branch)}`)).json()).sha;
+  } catch (e) {
+    throw Object.assign(new Error(`${repo.full_name}: cannot resolve ${repo.default_branch} (${e.message})`), { transient: true });
+  }
+  const ref = `?ref=${sha}`;
   let raw;
   try {
     raw = await (await gh(`${base}/portfolio.json${ref}`, "application/vnd.github.raw+json")).text();
@@ -172,12 +182,18 @@ try {
 } catch {
   /* no previous output */
 }
+// An empty search while we already have synced projects is far more likely a GitHub hiccup than every repo opting out.
+if (repos.length === 0 && previous.some((p) => p.repo)) {
+  console.error("error: search returned 0 repos but previous output has synced projects; refusing to overwrite");
+  process.exit(1);
+}
 const prevByRepo = new Map(previous.map((p) => [p.repo, p]));
 
 const results = [];
 const seen = new Set();
 let optedIn = 0;
 let invalid = 0;
+let carried = 0;
 for (const repo of repos) {
   try {
     const r = await processRepo(repo);
@@ -196,6 +212,7 @@ for (const repo of repos) {
     if (prev) {
       if (seen.has(prev.id)) continue;
       seen.add(prev.id);
+      carried++;
       results.push({ entry: prev, imageFile: prev.image ? path.basename(prev.image.src) : null, imageBuf: null });
       console.warn(`  KEEP ${e.message}\n       transient error: carrying over previous entry "${prev.id}"`);
     } else {
@@ -228,11 +245,14 @@ await writeFile(OUT_JSON, JSON.stringify(entries, null, 2) + "\n");
 
 // Remove images from projects no longer synced (directory is script-owned).
 const keep = new Set(results.map((r) => r.imageFile).filter(Boolean));
-for (const d of await readdir(IMG_DIR, { withFileTypes: true })) {
+// Skipped when any repo was carried over after a fetch error, so a flaky run never deletes images.
+for (const d of carried > 0 ? [] : await readdir(IMG_DIR, { withFileTypes: true })) {
   if (d.isFile() && d.name !== ".gitkeep" && !keep.has(d.name)) await rm(path.join(IMG_DIR, d.name));
 }
 console.log(`Wrote ${entries.length} project(s) to src/lib/projects.generated.json`);
 if (invalid > 0) {
-  console.error(`error: ${invalid} opted-in repo(s) skipped as invalid or unfetchable; see SKIP lines above`);
-  process.exit(1);
+  // Partial success is still success: valid entries were written (and transient failures kept their last-known
+  // entry), so exit 0 and let the commit step publish them. Only "everything failed" exits non-zero (above).
+  console.warn(`warning: ${invalid} opted-in repo(s) skipped as invalid; see SKIP lines above`);
+  if (process.env.GITHUB_ACTIONS) console.log(`::warning::${invalid} portfolio repo(s) skipped as invalid`);
 }

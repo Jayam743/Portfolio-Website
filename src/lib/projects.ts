@@ -2,6 +2,7 @@
 // from GitHub (projects.generated.json, written by scripts/sync-projects.mjs).
 
 import generated from "./projects.generated.json";
+import { insertOrdered } from "./insertOrdered";
 import { manualProjects } from "./projects.manual";
 
 export type Project = {
@@ -55,10 +56,12 @@ function merge(): Project[] {
     if (g.order === undefined) list.push(strip(g));
     else toInsert.push(g);
   }
-  // Ordered entries are inserted at their 0-based index, lowest order first.
-  toInsert.sort((a, b) => a.order! - b.order!);
-  for (const g of toInsert) list.splice(Math.min(g.order!, list.length), 0, strip(g));
-  return list;
+  // Ordered entries are inserted at their 0-based index, lowest order first (ties keep input order).
+  return insertOrdered(
+    list,
+    toInsert as (GeneratedProject & { order: number })[],
+    strip,
+  );
 }
 
 export const projects: Project[] = merge();
